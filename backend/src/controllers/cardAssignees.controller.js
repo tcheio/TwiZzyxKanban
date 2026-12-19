@@ -3,6 +3,7 @@ const { PUBLISHED_COLUMN_NAME, isPublishedColumn, statusLabelFor, withKey, fetch
 const { notifyWatchersAndTargets } = require('../utils/notify');
 const { notifyDiscord } = require('../utils/discord');
 const { transferTaskAssignments, releaseOrphanTaskAssignments } = require('../utils/card-tasks');
+const { placeCardInColumn, compactColumn } = require('../utils/card-position');
 
 const VALID_ACTIONS = ['add', 'replace'];
 
@@ -199,14 +200,9 @@ function upsertAssignment(req, res) {
         db.prepare('UPDATE cards SET cancelled_at = NULL WHERE id = ?').run(card.id);
       }
       if (targetColumn.id !== card.column_id) {
-        const countInTarget = db
-          .prepare('SELECT COUNT(*) AS count FROM cards WHERE column_id = ?')
-          .get(targetColumn.id).count;
-        db.prepare('UPDATE cards SET column_id = ?, position = ? WHERE id = ?').run(
-          targetColumn.id,
-          countInTarget,
-          card.id
-        );
+        db.prepare('UPDATE cards SET column_id = ? WHERE id = ?').run(targetColumn.id, card.id);
+        placeCardInColumn(card.id, targetColumn.id);
+        compactColumn(card.column_id);
         if (targetColumn.name === PUBLISHED_COLUMN_NAME) {
           db.prepare("UPDATE cards SET published_at = datetime('now') WHERE id = ?").run(card.id);
         }

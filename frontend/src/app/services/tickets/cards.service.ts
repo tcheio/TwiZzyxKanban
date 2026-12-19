@@ -27,10 +27,12 @@ export class CardsService {
     return firstValueFrom(this.http.delete<void>(`/api/kanbans/${kanbanId}/cards/${id}`));
   }
 
-  move(kanbanId: number, id: number, columnId: number, position?: number): Promise<Card> {
-    const body: { columnId: number; position?: number } = { columnId };
-    if (position !== undefined) {
-      body.position = position;
+  // `beforeCardId` : la carte devant laquelle placer le ticket (null = fin de colonne).
+  // Omis (changement de statut hors glisser-déposer), le ticket va en fin de colonne.
+  move(kanbanId: number, id: number, columnId: number, beforeCardId?: number | null): Promise<Card> {
+    const body: { columnId: number; beforeCardId?: number | null } = { columnId };
+    if (beforeCardId !== undefined) {
+      body.beforeCardId = beforeCardId;
     }
     return firstValueFrom(this.http.patch<Card>(`/api/kanbans/${kanbanId}/cards/${id}/move`, body));
   }

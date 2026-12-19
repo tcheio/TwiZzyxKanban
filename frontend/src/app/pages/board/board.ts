@@ -89,6 +89,10 @@ export class Board implements OnInit {
   private toastTimeout: ReturnType<typeof setTimeout> | null = null;
   private blockedDragAttempt = false;
   private dragInProgress = false;
+  // Incrémenté à chaque déplacement local : un rechargement lancé avant (ou pendant
+  // l'enregistrement d'un déplacement) ramènerait l'ancien ordre, on ignore donc son résultat.
+  private boardVersion = 0;
+  private pendingMoves = 0;
 
   readonly selectedAssigneeId = signal<number | null>(null);
   readonly selectedTagFilterId = signal<number | null>(null);
@@ -114,7 +118,7 @@ export class Board implements OnInit {
   async ngOnInit(): Promise<void> {
     await this.reload();
     startAutoRefresh(this.destroyRef, () => {
-      if (!this.dragInProgress) {
+      if (!this.dragInProgress && this.pendingMoves === 0) {
         this.reload({ silent: true });
       }
     });
@@ -125,6 +129,7 @@ export class Board implements OnInit {
       this.loading.set(true);
     }
     this.error.set(null);
+    const version = this.boardVersion;
     try {
       const [columns, cards, users, tags, epics] = await Promise.all([
         this.columnsService.list(this.kanbanId),
@@ -137,7 +142,9 @@ export class Board implements OnInit {
       this.tags.set(tags);
       this.epics.set(epics);
       this.columns.set(columns);
-      this.groups.set(this.buildGroups(columns, cards));
+      if (version === this.boardVersion) {
+        this.groups.set(this.buildGroups(columns, cards));
+      }
     } catch {
       this.error.set('Impossible de charger le tableau.');
     } finally {
@@ -246,7 +253,7 @@ export class Board implements OnInit {
       const cmp = this.compareByKey(a, b, key);
       if (cmp !== 0) return cmp;
     }
-    return a.position - b.position;
+    return a.position - b.position || a.id - b.id;
   }
 
   private compareByKey(a: Card, b: Card, key: SortKey): number {
@@ -349,7 +356,7 @@ export class Board implements OnInit {
       .filter((c) => c.column_id === column.id)
       .filter((c) => !c.cancelled_at)
       .filter((c) => this.isVisibleInColumn(c, column))
-      .sort((a, b) => a.position - b.position);
+      .sort((a, b) => a.position - b.position || a.id - b.id);
   }
 
   laneContainerId(column: Column): string {
@@ -479,11 +486,20 @@ export class Board implements OnInit {
     }
     this.groups.set([...this.groups()]);
 
+    // On désigne la carte suivante plutôt qu'un index : le tableau ne voit pas toutes les
+    // cartes de la colonne (annulées, publiées anciennes...), l'index local ne correspond
+    // donc pas forcément à la position réelle en base.
+    const beforeCardId = targetLane.cards[targetLane.cards.findIndex((c) => c.id === card.id) + 1]?.id ?? null;
+
+    this.boardVersion++;
+    this.pendingMoves++;
     try {
-      await this.cardsService.move(this.kanbanId, card.id, targetLane.column.id, realCurrentIndex);
+      await this.cardsService.move(this.kanbanId, card.id, targetLane.column.id, beforeCardId);
+      this.pendingMoves--;
     } catch {
-      this.error.set('Le déplacement a échoué, rechargement du tableau...');
+      this.pendingMoves--;
       await this.reload();
+      this.error.set('Le déplacement a échoué, le tableau a été rechargé.');
     }
   }
 

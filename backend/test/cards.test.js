@@ -217,6 +217,92 @@ test('PATCH /:id/move réordonne correctement au sein de la même colonne', asyn
   );
 });
 
+async function createCardsIn(columnId, titles) {
+  const created = [];
+  for (const title of titles) {
+    const res = await request(app)
+      .post(`/api/kanbans/${kanbanId}/cards`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ title, column_id: columnId });
+    created.push(res.body);
+  }
+  return created;
+}
+
+async function titlesInColumn(columnId) {
+  const list = await request(app).get(`/api/kanbans/${kanbanId}/cards`).set('Authorization', `Bearer ${adminToken}`);
+  return list.body
+    .filter((card) => card.column_id === columnId)
+    .sort((x, y) => x.position - y.position)
+    .map((card) => card.title);
+}
+
+test('PATCH /:id/move réordonne même avec des trous dans les positions (après suppression)', async () => {
+  const [a, b] = await createCardsIn(columns[0].id, ['A', 'B', 'C', 'D']);
+  // Supprimer B laisse A(0) C(2) D(3) : l'ancien décalage par plage ne faisait rien
+  // bouger quand on descendait A d'un cran, et le ticket revenait au rafraîchissement.
+  await request(app).delete(`/api/kanbans/${kanbanId}/cards/${b.id}`).set('Authorization', `Bearer ${adminToken}`);
+
+  const res = await request(app)
+    .patch(`/api/kanbans/${kanbanId}/cards/${a.id}/move`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ columnId: columns[0].id, position: 1 });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await titlesInColumn(columns[0].id), ['C', 'A', 'D']);
+});
+
+test('PATCH /:id/move avec beforeCardId place la carte devant celle désignée', async () => {
+  const [a, , c] = await createCardsIn(columns[0].id, ['A', 'B', 'C', 'D']);
+
+  await request(app)
+    .patch(`/api/kanbans/${kanbanId}/cards/${a.id}/move`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ columnId: columns[0].id, beforeCardId: c.id });
+  assert.deepEqual(await titlesInColumn(columns[0].id), ['B', 'A', 'C', 'D']);
+});
+
+test('PATCH /:id/move avec beforeCardId null place la carte en fin de colonne', async () => {
+  const [a] = await createCardsIn(columns[0].id, ['A', 'B', 'C']);
+
+  await request(app)
+    .patch(`/api/kanbans/${kanbanId}/cards/${a.id}/move`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ columnId: columns[0].id, beforeCardId: null });
+  assert.deepEqual(await titlesInColumn(columns[0].id), ['B', 'C', 'A']);
+});
+
+test('PATCH /:id/move avec beforeCardId tient compte des cartes annulées (masquées sur le tableau)', async () => {
+  const [a, b, , d] = await createCardsIn(columns[0].id, ['A', 'B', 'C', 'D']);
+  await request(app).patch(`/api/kanbans/${kanbanId}/cards/${b.id}/cancel`).set('Authorization', `Bearer ${adminToken}`);
+
+  // Le tableau affiche A C D ; on dépose A entre C et D.
+  await request(app)
+    .patch(`/api/kanbans/${kanbanId}/cards/${a.id}/move`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ columnId: columns[0].id, beforeCardId: d.id });
+  assert.deepEqual(await titlesInColumn(columns[0].id), ['B', 'C', 'A', 'D']);
+});
+
+test("PATCH /:id/move vers une autre colonne renumérote les deux colonnes sans trou", async () => {
+  const [a] = await createCardsIn(columns[0].id, ['A', 'B', 'C']);
+  const [x] = await createCardsIn(columns[1].id, ['X', 'Y']);
+
+  await request(app)
+    .patch(`/api/kanbans/${kanbanId}/cards/${a.id}/move`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ columnId: columns[1].id, beforeCardId: x.id });
+
+  const list = await request(app).get(`/api/kanbans/${kanbanId}/cards`).set('Authorization', `Bearer ${adminToken}`);
+  const positions = (columnId) =>
+    list.body
+      .filter((card) => card.column_id === columnId)
+      .map((card) => card.position)
+      .sort();
+  assert.deepEqual(positions(columns[0].id), [0, 1]);
+  assert.deepEqual(positions(columns[1].id), [0, 1, 2]);
+  assert.deepEqual(await titlesInColumn(columns[1].id), ['A', 'X', 'Y']);
+});
+
 test('PATCH /:id/move avec une colonne invalide retourne 400', async () => {
   const created = await request(app)
     .post(`/api/kanbans/${kanbanId}/cards`)

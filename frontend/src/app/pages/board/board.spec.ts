@@ -237,7 +237,48 @@ describe('Board', () => {
 
     await component.drop(event);
 
-    expect(cardsService.move).toHaveBeenCalledWith(1, 10, 1, 1);
+    // A déposée après B, en fin de colonne : aucune carte ne la suit.
+    expect(cardsService.move).toHaveBeenCalledWith(1, 10, 1, null);
+  });
+
+  it('drop() vers le haut désigne la carte devant laquelle le ticket est déposé', async () => {
+    await component.reload();
+    const containerData = component.groups()[0].lanes[0].cards;
+    const container = { data: containerData, id: 'col-1' };
+    const event = {
+      item: { data: containerData[1] },
+      previousContainer: container,
+      container,
+      previousIndex: 1,
+      currentIndex: 0,
+    } as unknown as CdkDragDrop<Card[]>;
+
+    await component.drop(event);
+
+    expect(cardsService.move).toHaveBeenCalledWith(1, 11, 1, 10);
+    expect(component.groups()[0].lanes[0].cards.map((c) => c.id)).toEqual([11, 10]);
+  });
+
+  it("drop() : un rechargement automatique lancé avant le déplacement n'écrase pas le nouvel ordre", async () => {
+    await component.reload();
+    let resolveStaleList!: (cards: Card[]) => void;
+    cardsService.list.mockReturnValueOnce(new Promise<Card[]>((resolve) => (resolveStaleList = resolve)));
+    const staleReload = component.reload({ silent: true });
+
+    const containerData = component.groups()[0].lanes[0].cards;
+    const container = { data: containerData, id: 'col-1' };
+    await component.drop({
+      item: { data: containerData[1] },
+      previousContainer: container,
+      container,
+      previousIndex: 1,
+      currentIndex: 0,
+    } as unknown as CdkDragDrop<Card[]>);
+
+    resolveStaleList(baseCards);
+    await staleReload;
+
+    expect(component.groups()[0].lanes[0].cards.map((c) => c.id)).toEqual([11, 10]);
   });
 
   it("drop() déplace vers une autre colonne et appelle move() avec le columnId cible", async () => {
@@ -253,7 +294,7 @@ describe('Board', () => {
 
     await component.drop(event);
 
-    expect(cardsService.move).toHaveBeenCalledWith(1, 10, 2, 1);
+    expect(cardsService.move).toHaveBeenCalledWith(1, 10, 2, null);
   });
 
   it('drop() déplace la bonne carte quand une recherche masque des cartes intermédiaires (bug rapporté)', async () => {
@@ -280,7 +321,7 @@ describe('Board', () => {
 
     await component.drop(event);
 
-    expect(cardsService.move).toHaveBeenCalledWith(1, 13, 1, expect.any(Number));
+    expect(cardsService.move).toHaveBeenCalledWith(1, 13, 1, null);
     expect(cardsService.move).not.toHaveBeenCalledWith(1, 10, expect.anything(), expect.anything());
   });
 
@@ -624,7 +665,7 @@ describe('Board', () => {
 
       await component.drop(event);
 
-      expect(cardsService.move).toHaveBeenCalledWith(1, 30, 2, expect.any(Number));
+      expect(cardsService.move).toHaveBeenCalledWith(1, 30, 2, 31);
     });
   });
 
