@@ -67,16 +67,24 @@ describe('CardsService', () => {
     await promise;
   });
 
-  it('move() effectue un PATCH /api/kanbans/:kanbanId/cards/:id/move avec columnId/position', async () => {
+  it('move() effectue un PATCH /api/kanbans/:kanbanId/cards/:id/move avec columnId/beforeCardId', async () => {
     const promise = service.move(kanbanId, 7, 2, 3);
     const req = httpMock.expectOne('/api/kanbans/1/cards/7/move');
     expect(req.request.method).toBe('PATCH');
-    expect(req.request.body).toEqual({ columnId: 2, position: 3 });
+    expect(req.request.body).toEqual({ columnId: 2, beforeCardId: 3 });
     req.flush({});
     await promise;
   });
 
-  it('move() omet position quand non fournie', async () => {
+  it('move() envoie beforeCardId: null pour une fin de colonne', async () => {
+    const promise = service.move(kanbanId, 7, 2, null);
+    const req = httpMock.expectOne('/api/kanbans/1/cards/7/move');
+    expect(req.request.body).toEqual({ columnId: 2, beforeCardId: null });
+    req.flush({});
+    await promise;
+  });
+
+  it('move() omet beforeCardId quand non fourni', async () => {
     const promise = service.move(kanbanId, 7, 2);
     const req = httpMock.expectOne('/api/kanbans/1/cards/7/move');
     expect(req.request.body).toEqual({ columnId: 2 });

@@ -13,6 +13,7 @@ const { notifyWatchersAndTargets, notifyModerators } = require('../utils/notify'
 const { notifyDiscord } = require('../utils/discord');
 const { isKanbanModerator, canViewCard, canChangeCardStatus } = require('../utils/kanban-access');
 const { transferTaskAssignments, releaseOrphanTaskAssignments } = require('../utils/card-tasks');
+const { placeCardInColumn, compactColumn } = require('../utils/card-position');
 
 const VALID_PRIORITIES = ['low', 'medium', 'high'];
 
@@ -32,7 +33,7 @@ function list(req, res) {
            OR cards.assigned_user_id = ?
            OR EXISTS (SELECT 1 FROM card_assignees WHERE card_assignees.card_id = cards.id AND card_assignees.user_id = ?)
          )
-       ORDER BY cards.column_id, cards.position`
+       ORDER BY cards.column_id, cards.position, cards.id`
     )
     .all(req.kanbanId, moderator ? 1 : 0, req.user.id, req.user.id);
   res.json(cards.map((card) => withKey(mapCardRelations(card), req.kanbanCode)));
@@ -201,8 +202,7 @@ function remove(req, res) {
 
 function move(req, res) {
   const id = Number(req.params.id);
-  const { columnId } = req.body || {};
-  let { position } = req.body || {};
+  const { columnId, position, beforeCardId } = req.body || {};
 
   const card = db.prepare('SELECT * FROM cards WHERE id = ? AND kanban_id = ?').get(id, req.kanbanId);
   if (!card) {
@@ -227,51 +227,23 @@ function move(req, res) {
 
   const samePartition = columnId === card.column_id;
 
-  if (position === undefined) {
-    // Pas de position explicite (ex: changement de statut hors drag&drop) : on ajoute en fin de la liste cible
-    const countInTarget = db.prepare('SELECT COUNT(*) AS count FROM cards WHERE column_id = ?').get(columnId).count;
-    position = samePartition ? Math.max(countInTarget - 1, 0) : countInTarget;
-  }
-
+  // Les positions sont entièrement renumérotées (0..n-1) à chaque déplacement plutôt que
+  // décalées par plages : un décalage suppose des positions contiguës et sans doublon, ce
+  // qui n'est plus vrai après une suppression ou une assignation — le ticket "revenait"
+  // alors à son ancienne place au rafraîchissement suivant.
   const moveTx = db.transaction(() => {
-    if (samePartition) {
-      // Déplacement au sein de la même colonne : ne décaler que la plage traversée
-      if (position > card.position) {
-        db.prepare(
-          'UPDATE cards SET position = position - 1 WHERE column_id = ? AND position > ? AND position <= ?'
-        ).run(columnId, card.position, position);
-      } else if (position < card.position) {
-        db.prepare(
-          'UPDATE cards SET position = position + 1 WHERE column_id = ? AND position >= ? AND position < ?'
-        ).run(columnId, position, card.position);
-      }
-    } else {
-      // Referme l'espace laissé dans la colonne de départ
-      db.prepare('UPDATE cards SET position = position - 1 WHERE column_id = ? AND position > ?').run(
-        card.column_id,
-        card.position
-      );
-
-      // Ouvre un espace dans la colonne d'arrivée
-      db.prepare('UPDATE cards SET position = position + 1 WHERE column_id = ? AND position >= ?').run(
-        columnId,
-        position
-      );
-    }
-
     if (columnId !== card.column_id && targetColumn.name === PUBLISHED_COLUMN_NAME) {
       db.prepare(
-        `UPDATE cards SET column_id = ?, position = ?, published_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
-      ).run(columnId, position, id);
+        `UPDATE cards SET column_id = ?, published_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+      ).run(columnId, id);
     } else {
-      db.prepare(`UPDATE cards SET column_id = ?, position = ?, updated_at = datetime('now') WHERE id = ?`).run(
-        columnId,
-        position,
-        id
-      );
+      db.prepare(`UPDATE cards SET column_id = ?, updated_at = datetime('now') WHERE id = ?`).run(columnId, id);
     }
 
-    if (columnId !== card.column_id) {
+    placeCardInColumn(id, columnId, { beforeCardId, index: position });
+
+    if (!samePartition) {
+      compactColumn(card.column_id);
       logColumnEntry(id, columnId);
     }
   });
